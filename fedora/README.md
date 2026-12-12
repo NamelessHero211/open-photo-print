@@ -1,0 +1,42 @@
+# Office Suite Print on Fedora
+
+Extract the ZIP, open a terminal in the extracted OfficeSuitePrint folder, and install the runtime packages:
+
+```sh
+sudo dnf install cups cups-client python3-tkinter python3-pillow python3-pillow-tk sane-backends sane-airscan
+python3 fedora/office_suite_print.py
+```
+
+Set up the printer in Fedora's printer settings, then choose its CUPS queue in the app. For a network Canon TS7700, keep the printer and computer on the same network. Fedora's SANE AirScan backend can discover compatible network scanners. Check printer and scanner discovery with `lpstat -p` and `scanimage -L`. Some USB scanners need `sane-backends-drivers-scanners` or their manufacturer's Linux driver.
+
+## Print queue and ink levels
+
+Select a printer and click **View print queue** to see pending CUPS jobs. The list refreshes every five seconds. Ink levels refresh on the dashboard every 20 seconds. **From printer** means a direct IPP reading. **Reported by CUPS** means the scheduler provided the values, which may be cached.
+
+If the dashboard shows **Ink levels unavailable**, use **Ink printer address** to enter the device IP address or IPP URL. This is useful with queues that hide the hardware address, including some DNS-SD queues. On the Canon TS7700, check the LAN settings for the printer's IP address. Devices that do not report remaining ink will continue to show the unavailable message.
+
+## Features
+
+- **Print Document** sends PDF, PostScript, and text to CUPS. Printer options such as paper size, media, tray, quality, color, and duplex appear when the queue reports them. For Word, OpenDocument, or RTF files, the app opens the associated desktop program. Print from that program.
+- **Print Photo** supports centered crop presets, straighten, rotate, flip, brightness, contrast, saturation, sharpness, grayscale, and manual drawing, highlights, shapes, and text. Use print preview, save a PNG copy, or save a PDF.
+- **Scan** lets you choose a SANE device and resolution. Scan one page at a time, preview each page, move it up or down, delete it, and save a single PDF in the displayed order. You can also save an individual page as PNG.
+- **Cloud** opens provider websites or uses a folder you have already synced or mounted on the PC. The provider or sync client handles account sign-in and transfers.
+- **Maintenance** opens the selected printer's CUPS page. If the local CUPS web interface is disabled, use Fedora's printer settings and your printer's controls for maintenance.
+
+The Fedora app shows CUPS queue status. Canon's Windows-specific preferences and some advanced Windows photo adjustments are available in the Windows edition only.
+
+Run the application checks with `python3 fedora/office_suite_print.py --self-test`.
+## RPM and repository maintenance
+
+The RPM installs the desktop launcher and its dependencies. It can also be launched with `office-suite-print`.
+
+To generate the source RPM from a committed checkout on Fedora:
+
+```sh
+sudo dnf install git make rpm-build
+make -f .copr/Makefile srpm spec=fedora/office-suite-print.spec outdir=dist
+```
+
+For a binary RPM, use the **Fedora RPM** workflow in GitHub Actions, or install the spec's build dependencies and run `rpmbuild --rebuild dist/*.src.rpm` on Fedora. Releases tagged `fedora-v*` trigger a build and attach both RPM files.
+
+For regular Fedora updates, publish the package to a signed Fedora Copr project. Configure an SCM package with the GitHub repository, branch `main`, spec path `fedora/office-suite-print.spec`, and the `make srpm` method. Enable the desired Fedora chroots. Increment the spec's Version or Release for each new package, then rebuild it in Copr. Once the real repository is enabled, Fedora users can install `office-suite-print` and receive updates through ordinary DNF upgrades. Copr owns the signing keys and repository metadata.
