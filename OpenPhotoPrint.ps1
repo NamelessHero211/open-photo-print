@@ -430,23 +430,49 @@ function Get-WiaScan([bool]$advanced) {
 function Show-MultiPageScan([Windows.Window]$owner,[string]$path,$scanner,[bool]$advanced,[byte[]]$firstPage) {
     $dialog = [Windows.Markup.XamlReader]::Parse(@"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        Title="Scan multiple pages" SizeToContent="Height" Width="500"
-        WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
-        Background="#F8F9FB" Foreground="#233743" FontFamily="Segoe UI">
-    <StackPanel Margin="24">
-        <TextBlock Text="Scan multiple pages" FontSize="23" FontWeight="SemiBold"/>
-        <TextBlock Text="Place one page on the scanner glass at a time. Scan each page in the order it should appear in the PDF."
-                   TextWrapping="Wrap" Margin="0,8,0,12"/>
-        <ListBox Name="PageList" Height="130" IsHitTestVisible="False" Focusable="False"
-                 AutomationProperties.Name="Scanned pages"/>
-        <TextBlock Name="Status" Margin="0,8,0,10" TextWrapping="Wrap"/>
-        <WrapPanel>
-            <Button Name="ScanPage" Content="_Scan next page" Padding="8,4" Margin="0,0,8,0"/>
-            <Button Name="RemovePage" Content="_Remove last page" Padding="8,4" Margin="0,0,8,0"/>
-            <Button Name="Finish" Content="Save _PDF" Padding="8,4" Margin="0,0,8,0"/>
-            <Button Content="Cancel" IsCancel="True" Padding="8,4"/>
-        </WrapPanel>
-    </StackPanel>
+        Title="Scan multiple pages" Width="820" Height="650" MinWidth="620" MinHeight="470"
+        WindowStartupLocation="CenterOwner" Background="#F8F9FB"
+        Foreground="#233743" FontFamily="Segoe UI">
+    <Grid Margin="22">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel Margin="0,0,0,14">
+            <TextBlock Text="Scan multiple pages" FontSize="23" FontWeight="SemiBold"/>
+            <TextBlock Text="Place one sheet on the scanner glass at a time. Select a page to preview it and adjust the PDF order."
+                       TextWrapping="Wrap" Margin="0,6,0,0"/>
+        </StackPanel>
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="172"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <DockPanel Margin="0,0,14,0">
+                <TextBlock DockPanel.Dock="Top" Text="Pages in PDF order" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                    <Button Name="MoveUp" Content="Move _up" Padding="6,4" Margin="0,0,0,5"/>
+                    <Button Name="MoveDown" Content="Move _down" Padding="6,4" Margin="0,0,0,5"/>
+                    <Button Name="RemovePage" Content="D_elete selected page" Padding="6,4"/>
+                </StackPanel>
+                <ListBox Name="PageList" AutomationProperties.Name="Pages in PDF order"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
+            </DockPanel>
+            <Border Grid.Column="1" BorderBrush="#CBD6DD" BorderThickness="1" CornerRadius="8"
+                    Background="#E8EDF1" Padding="12">
+                <Grid>
+                    <TextBlock Name="PreviewMessage" Text="Scan a page to see its preview here."
+                               HorizontalAlignment="Center" VerticalAlignment="Center"
+                               TextWrapping="Wrap" TextAlignment="Center" Foreground="#435966"/>
+                    <Image Name="PagePreview" Stretch="Uniform" AutomationProperties.Name="Selected page preview"/>
+                </Grid>
+            </Border>
+        </Grid>
+        <DockPanel Grid.Row="2" Margin="0,14,0,0" LastChildFill="False">
+            <TextBlock Name="Status" DockPanel.Dock="Left" VerticalAlignment="Center"/>
+            <WrapPanel DockPanel.Dock="Right">
+                <Button Name="ScanPage" Content="_Scan next page" Padding="10,5" Margin="0,0,8,0"/>
+                <Button Name="Finish" Content="Save _PDF" Padding="10,5" Margin="0,0,8,0"/>
+                <Button Content="Cancel" IsCancel="True" Padding="10,5"/>
+            </WrapPanel>
+        </DockPanel>
+    </Grid>
 </Window>
 "@)
     $dialog.Owner = $owner
@@ -454,27 +480,74 @@ function Show-MultiPageScan([Windows.Window]$owner,[string]$path,$scanner,[bool]
     $status = $dialog.FindName('Status')
     $scanButton = $dialog.FindName('ScanPage')
     $removeButton = $dialog.FindName('RemovePage')
+    $upButton = $dialog.FindName('MoveUp')
+    $downButton = $dialog.FindName('MoveDown')
+    $previewImage = $dialog.FindName('PagePreview')
+    $previewMessage = $dialog.FindName('PreviewMessage')
     $saveButton = $dialog.FindName('Finish')
     $pages = [Collections.Generic.List[string]]::new()
     $working = Join-Path ([IO.Path]::GetTempPath()) ('OpenPhotoPrint-scan-' + [guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($working)
-    function Update-ScanProgress {
+    function Update-ScanPreview {
+        $index = $list.SelectedIndex
+        $selected = $index -ge 0 -and $index -lt $pages.Count
+        $upButton.IsEnabled = $selected -and $index -gt 0
+        $downButton.IsEnabled = $selected -and $index -lt $pages.Count - 1
+        $removeButton.IsEnabled = $selected
+        $previewImage.Source = $null
+        $previewMessage.Visibility = 'Visible'
+        $previewMessage.Text = 'Scan a page to see its preview here.'
+        if (!$selected) { return }
+        try {
+            $stream = [IO.File]::OpenRead($pages[$index])
+            try {
+                $preview = [Windows.Media.Imaging.BitmapImage]::new()
+                $preview.BeginInit()
+                $preview.CacheOption = 'OnLoad'
+                $preview.DecodePixelWidth = 1000
+                $preview.StreamSource = $stream
+                $preview.EndInit()
+                $preview.Freeze()
+                $previewImage.Source = $preview
+                $previewMessage.Visibility = 'Collapsed'
+            } finally { $stream.Dispose() }
+        } catch {
+            $previewMessage.Text = 'This page preview could not be loaded.'
+            Write-Verbose $_.Exception.Message
+        }
+    }
+    function Update-ScanProgress([int]$selection) {
+        $list.Items.Clear()
+        for ($i = 0; $i -lt $pages.Count; $i++) { [void]$list.Items.Add("Page $($i + 1)") }
+        $list.SelectedIndex = [Math]::Min($selection,$pages.Count - 1)
+        if ($list.SelectedIndex -ge 0) { $list.ScrollIntoView($list.SelectedItem) }
         $status.Text = if ($pages.Count -eq 1) { '1 page scanned' } else { "$($pages.Count) pages scanned" }
         $scanButton.Content = if ($pages.Count) { '_Scan next page' } else { '_Scan first page' }
-        $removeButton.IsEnabled = $saveButton.IsEnabled = $pages.Count -gt 0
+        $saveButton.IsEnabled = $pages.Count -gt 0
     }
+    function Move-ScannedPage([int]$step) {
+        $index = $list.SelectedIndex
+        $target = $index + $step
+        if ($index -lt 0 -or $target -lt 0 -or $target -ge $pages.Count) { return }
+        $pagePath = $pages[$index]
+        $pages.RemoveAt($index)
+        $pages.Insert($target,$pagePath)
+        Update-ScanProgress $target
+    }
+    $list.add_SelectionChanged({ Update-ScanPreview })
+    $upButton.add_Click({ Move-ScannedPage -1 })
+    $downButton.add_Click({ Move-ScannedPage 1 })
     function Add-ScannedPage([byte[]]$bytes) {
         $pagePath = Join-Path $working ('page-' + [guid]::NewGuid().ToString('N') + '.img')
         try { [IO.File]::WriteAllBytes($pagePath,$bytes) }
         catch { if ([IO.File]::Exists($pagePath)) { [IO.File]::Delete($pagePath) }; throw }
         $pages.Add($pagePath)
-        [void]$list.Items.Add("Page $($pages.Count)")
-        $list.ScrollIntoView($list.Items[$list.Items.Count-1])
-        Update-ScanProgress
+        Update-ScanProgress ($pages.Count - 1)
     }
     try {
         if ($firstPage) { Add-ScannedPage $firstPage }
-        Update-ScanProgress
+        else { Update-ScanProgress -1 }
+        Update-ScanPreview
         $scanButton.add_Click({
             $dialog.Cursor = [Windows.Input.Cursors]::Wait
             try {
@@ -488,13 +561,12 @@ function Show-MultiPageScan([Windows.Window]$owner,[string]$path,$scanner,[bool]
             finally { $dialog.Cursor = $null }
         })
         $removeButton.add_Click({
-            $index = $pages.Count - 1
+            $index = $list.SelectedIndex
             if ($index -lt 0) { return }
             try {
                 [IO.File]::Delete($pages[$index])
                 $pages.RemoveAt($index)
-                $list.Items.RemoveAt($index)
-                Update-ScanProgress
+                Update-ScanProgress $index
             } catch { [void][Windows.MessageBox]::Show($dialog,$_.Exception.Message,'Remove page') }
         })
         $saveButton.add_Click({
