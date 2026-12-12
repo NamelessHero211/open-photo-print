@@ -1,0 +1,9 @@
+name: Windows layout checks
+on: [push, pull_request]
+jobs:
+  layout:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: .\OpenPhotoPrint.ps1 -SelfTest
