@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.namelesshero211.OfficeSuitePrint</id>
+  <name>Office Suite Print</name>
+  <summary>Print documents and photos, and scan to PDF</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.namelesshero211">
+    <name>Office Suite Print contributors</name>
+  </developer>
+  <description>
+    <p>Office Suite Print lets you send documents and photos to CUPS printers and scan pages with SANE. Preview, reorder, or remove scanned pages before exporting them as a single PDF.</p>
+    <p>Crop photos, adjust color, and add manual markup before printing or saving a copy. View pending print jobs and ink levels for compatible printers.</p>
+  </description>
+  <launchable type="desktop-id">io.github.namelesshero211.OfficeSuitePrint.desktop</launchable>
+  <url type="homepage">https://github.com/NamelessHero211/open-photo-print</url>
+  <url type="bugtracker">https://github.com/NamelessHero211/open-photo-print/issues</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0.0" date="2026-12-12"/>
+  </releases>
+</component>

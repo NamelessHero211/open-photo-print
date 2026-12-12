@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Office Suite Print
+Comment=Print documents and photos, and scan to PDF
+Exec=office-suite-print
+Icon=office-suite-print
+Terminal=false
+Categories=Office;Graphics;Scanning;
+Keywords=print;scanner;photo;PDF;

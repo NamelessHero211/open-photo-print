@@ -1,5 +1,18 @@
 # Office Suite Print on Fedora
 
+## Install from Copr
+
+Enable the [Office Suite Print Copr repository](https://copr.fedorainfracloud.org/coprs/namelesshero211/office-suite-print/) once, then install the package.
+
+```sh
+sudo dnf copr enable namelesshero211/office-suite-print
+sudo dnf install office-suite-print
+```
+
+Fedora checks the Copr package signatures. New versions published to the repository are available through `sudo dnf upgrade` and Fedora Software.
+
+## Run from source
+
 Extract the ZIP, open a terminal in the extracted OfficeSuitePrint folder, and install the runtime packages:
 
 ```sh
@@ -39,4 +52,4 @@ make -f .copr/Makefile srpm spec=fedora/office-suite-print.spec outdir=dist
 
 For a binary RPM, use the **Fedora RPM** workflow in GitHub Actions, or install the spec's build dependencies and run `rpmbuild --rebuild dist/*.src.rpm` on Fedora. Releases tagged `fedora-v*` trigger a build and attach both RPM files.
 
-For regular Fedora updates, publish the package to a signed Fedora Copr project. Configure an SCM package with the GitHub repository, branch `main`, spec path `fedora/office-suite-print.spec`, and the `make srpm` method. Enable the desired Fedora chroots. Increment the spec's Version or Release for each new package, then rebuild it in Copr. Once the real repository is enabled, Fedora users can install `office-suite-print` and receive updates through ordinary DNF upgrades. Copr owns the signing keys and repository metadata.
+To publish an update, increase the spec Version or Release on GitHub, then rebuild the SCM package in Copr. The Copr project builds from the main branch and publishes each successful build to the corresponding Fedora repository.
