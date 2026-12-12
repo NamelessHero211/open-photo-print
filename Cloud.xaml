@@ -1,0 +1,6 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Cloud" Width="540" Height="390" MinHeight="370" MinWidth="490" WindowStartupLocation="CenterOwner" Background="#F8F9FB" FontFamily="Segoe UI" Foreground="#233743">
+<StackPanel Margin="25"><TextBlock Text="Cloud storage" FontSize="24" FontWeight="SemiBold"/><TextBlock Margin="0,14,0,4" Text="Provider"/><ComboBox Name="Provider" AutomationProperties.Name="Cloud provider" Padding="5"/>
+<WrapPanel Margin="0,12,0,18"><Button Name="Website" Content="Open provider website" Padding="10,5"/><Button Name="Link" Content="Link synced folder..." Padding="10,5" Margin="8,0,0,0"/></WrapPanel>
+<TextBlock Text="Linked folder" FontWeight="SemiBold"/><TextBlock Name="Folder" TextWrapping="Wrap" Margin="0,4,0,16"/>
+<WrapPanel><Button Name="Document" Content="Print document" Padding="8,5"/><Button Name="Photo" Content="Print photo" Padding="8,5" Margin="6,0"/><Button Name="Scan" Content="Scan to folder" Padding="8,5"/></WrapPanel>
+</StackPanel></Window>

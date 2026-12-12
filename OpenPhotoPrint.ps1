@@ -1,96 +1,194 @@
 param([switch]$SelfTest)
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Windows.Forms,System.Drawing
-
-function Get-FitRectangle($bounds, $width, $height) {
-    $scale = [Math]::Min($bounds.Width / $width, $bounds.Height / $height)
-    $w = $width * $scale
-    $h = $height * $scale
-    [Drawing.RectangleF]::new($bounds.X + ($bounds.Width-$w)/2, $bounds.Y + ($bounds.Height-$h)/2, $w, $h)
+Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase,System.Windows.Forms,System.Drawing
+$root = $PSScriptRoot
+$providers = [ordered]@{
+    'Proton Drive' = 'https://drive.proton.me/'
+    'Google Drive' = 'https://drive.google.com/'
+    'OneDrive' = 'https://onedrive.live.com/'
+    'Dropbox' = 'https://www.dropbox.com/home'
+    'Box' = 'https://app.box.com/'
+    'iCloud Drive' = 'https://www.icloud.com/iclouddrive/'
 }
+$config = Join-Path $env:LOCALAPPDATA 'OpenPhotoPrint/cloud.json'
+$folders = @{}
+if (Test-Path -LiteralPath $config) {
+    try {
+        $saved = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
+        foreach ($p in $saved.PSObject.Properties) { $folders[$p.Name] = [string]$p.Value }
+    } catch { Write-Warning 'Could not read saved cloud folders.' }
+}
+function Get-Connection($q) {
+    if (!$q) { return 'Status unavailable' }
+    if ($q.WorkOffline -or $q.PrinterStatus -eq 7 -or $q.ExtendedPrinterStatus -eq 7) { return 'Offline' }
+    if ($q.PrinterStatus -in 3,4,5 -or $q.ExtendedPrinterStatus -in 3,4,5,10,12,13,14,15) { return 'Online' }
+    return 'Status unavailable'
+}
+function Get-SupplyPercent($level,$capacity) {
+    if ($capacity -gt 0 -and $level -ge 0 -and $level -le $capacity) { [int][Math]::Round(100.0 * $level / $capacity) }
+}
+function Get-Ink($q) {
+    if (!$q) { return }
+    $port = Get-PrinterPort -Name $q.PortName -ErrorAction SilentlyContinue
+    if (!$port.PrinterHostAddress -or !$port.SNMPEnabled -or !$port.SNMPCommunity) { return }
+    $snmp = New-Object -ComObject OlePrn.OleSNMP
+    try {
+        $snmp.Open($port.PrinterHostAddress,$port.SNMPCommunity,0,600)
+        $device = [Math]::Max(1,[int]$port.SNMPDevIndex)
+        $table = '43.11.1.1'
+        for ($i=1; $i -le 32; $i++) {
+            try {
+                $kind = [int]$snmp.Get("1.3.6.1.2.1.$table.5.$device.$i")
+                if ($kind -notin 3,5,6,21) { continue }
+                $prefix = "1.3.6.1.2.1.$table"
+                $name = [string]$snmp.Get("$prefix.6.$device.$i")
+                $capacity = [int]$snmp.Get("$prefix.8.$device.$i")
+                $level = [int]$snmp.Get("$prefix.9.$device.$i")
+                $percent = Get-SupplyPercent $level $capacity
+                if ($null -ne $percent) { "$name   $percent%" }
+            } catch { break }
+        }
+    } finally { try { $snmp.Close() } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($snmp) } }
+}
+function New-View($file) {
+    $xml = [xml](Get-Content -LiteralPath (Join-Path $root $file) -Raw)
+    [Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($xml))
+}
+$win = New-View 'Dashboard.xaml'
+function UI($name) { $win.FindName($name) }
+$tiles = [ordered]@{'Print Document'=0xE8A5;'Print Photo'=0xEB9F;'Scan'=0xE294;'Enhanced Scan'=0xE773;'Cloud'=0xE753}
+function Show-Document($folder) {
+    $pick = [Microsoft.Win32.OpenFileDialog]::new()
+    $pick.Filter = 'Documents|*.pdf;*.xps;*.docx;*.odt;*.rtf;*.txt'
+    if ($folder) { $pick.InitialDirectory = $folder }
+    if (!$pick.ShowDialog($win)) { return }
+    if ([IO.Path]::GetExtension($pick.FileName) -notin '.pdf','.xps','.docx','.odt','.rtf','.txt') { throw 'Select a supported document.' }
+    # The associated reader handles document layout and its own print dialog.
+    [void][Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{FileName=$pick.FileName;UseShellExecute=$true;Verb='open'})
+    [void][Windows.MessageBox]::Show($win,'In the document reader, press Ctrl+P and choose your printer.','Print Document')
+}
+function Show-Scan([bool]$advanced,[string]$folder) {
+    $wia = New-Object -ComObject WIA.CommonDialog
+    try {
+        # Common UI gives enhanced scan access to the scanner driver's settings.
+        $image = $wia.ShowAcquireImage(1,0,0,'{B96B3CAF-0728-11D3-9D7B-0000F81EF32E}',$false,$advanced,$false)
+        if (!$image) { return }
+        $save = [Microsoft.Win32.SaveFileDialog]::new()
+        $ext = $image.FileExtension
+        $save.Filter = "Scanned image (*.$ext)|*.$ext"
+        $save.FileName = 'Scan-' + (Get-Date -Format yyyyMMdd-HHmmss)
+        if ($folder) { $save.InitialDirectory = $folder }
+        if ($save.ShowDialog($win)) {
+            $bytes = [byte[]]$image.FileData.BinaryData
+            [IO.File]::WriteAllBytes($save.FileName,$bytes)
+        }
+    } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($wia) }
+}
+function Show-Photo($folder) {
+    & (Join-Path $root 'Photo.ps1') -PrinterName ([string](UI Printer).SelectedItem) -InitialDirectory $folder
+}
+function Show-Cloud {
+    $dialog = New-View 'Cloud.xaml'
+    $dialog.Owner = $win
+    $provider = $dialog.FindName('Provider')
+    $path = $dialog.FindName('Folder')
+    foreach ($key in $providers.Keys) { [void]$provider.Items.Add($key) }
+    $provider.add_SelectionChanged({
+        $current = $folders[[string]$provider.SelectedItem]
+        $path.Text = if ($current) { $current } else { 'Choose the folder your cloud app syncs on this PC.' }
+        foreach ($control in 'Photo','Document','Scan') { $dialog.FindName($control).IsEnabled = [bool]$current }
+    })
+    $provider.SelectedIndex = 0
+    $dialog.FindName('Website').add_Click({ Start-Process $providers[[string]$provider.SelectedItem] })
+    $dialog.FindName('Link').add_Click({
+        $pick = [Windows.Forms.FolderBrowserDialog]::new()
+        try {
+            if ($pick.ShowDialog() -ne 'OK') { return }
+            $folders[[string]$provider.SelectedItem] = $pick.SelectedPath
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($config)) | Out-Null
+            [IO.File]::WriteAllText($config,($folders | ConvertTo-Json))
+            $path.Text = $pick.SelectedPath
+            foreach ($control in 'Photo','Document','Scan') { $dialog.FindName($control).IsEnabled = $true }
+        } catch { [void][Windows.MessageBox]::Show($_.Exception.Message) } finally { $pick.Dispose() }
+    })
+    foreach ($control in 'Photo','Document','Scan') {
+        $dialog.FindName($control).add_Click({
+            param($sender,$eventArgs)
+            try {
+                $dir = $folders[[string]$provider.SelectedItem]
+                if (![IO.Directory]::Exists($dir)) { throw 'The linked folder is unavailable. Open your cloud sync app or choose another folder.' }
+                switch ($sender.Name) { Photo { Show-Photo $dir }; Document { Show-Document $dir }; Scan { Show-Scan $false $dir } }
+            } catch { [void][Windows.MessageBox]::Show($_.Exception.Message) }
+        })
+    }
+    [void]$dialog.ShowDialog()
+}
+$colors = '#7546A8','#D96934','#15826E','#286F97','#576FB9'
+$i=0
+foreach ($title in $tiles.Keys) {
+    $button = [Windows.Controls.Button]::new()
+    $button.Tag = $title
+    $button.Style = $win.Resources['Tile']
+    [Windows.Automation.AutomationProperties]::SetName($button,$title)
+    $stack = [Windows.Controls.StackPanel]::new()
+    $icon = [Windows.Controls.TextBlock]::new()
+    $icon.FontFamily = 'Segoe MDL2 Assets'
+    $icon.Text = [char]$tiles[$title]
+    $icon.HorizontalAlignment = 'Center'
+    $icon.FontSize = 40
+    $icon.Foreground = $colors[$i++]
+    $label = [Windows.Controls.TextBlock]::new()
+    $label.Text = $title
+    $label.Margin = '0,14,0,0'
+    $label.FontSize = 16
+    $label.FontWeight = 'SemiBold'
+    [void]$stack.Children.Add($icon)
+    [void]$stack.Children.Add($label)
+    $button.Content = $stack
+    $button.add_Click({
+        param($sender,$eventArgs)
+        try {
+            switch ($sender.Tag) {
+                'Print Photo' { Show-Photo '' }
+                'Print Document' { Show-Document '' }
+                'Scan' { Show-Scan $false '' }
+                'Enhanced Scan' { Show-Scan $true '' }
+                'Cloud' { Show-Cloud }
+            }
+        } catch { [void][Windows.MessageBox]::Show($win,$_.Exception.Message,[string]$sender.Tag) }
+    })
+    [void](UI Tiles).Children.Add($button)
+}
+(UI Product).Source = [Windows.Media.Imaging.BitmapImage]::new([uri](Join-Path $root 'printer.png'))
+function Update-Device {
+    $name = [string](UI Printer).SelectedItem
+    $q = $null
+    if ($name) { $q = Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue | Where-Object Name -eq $name | Select-Object -First 1 }
+    $state = Get-Connection $q
+    (UI Status).Text = if (!$name) { 'No printer installed' } else { $state }
+    (UI Indicator).Fill = switch ($state) { Online { '#18815C' }; Offline { '#C25443' }; default { '#83939B' } }
+    $levels = if ($state -ne 'Offline') { try { Get-Ink $q } catch { } }
+    (UI Ink).Text = if ($levels) { $levels -join [Environment]::NewLine } elseif ($q.DetectedErrorState -eq 5) { 'Low ink or toner' } elseif ($q.DetectedErrorState -eq 6) { 'Ink or toner empty' } else { 'Levels unavailable' }
+}
+function Refresh-Printers {
+    $combo = UI Printer
+    $selected = [string]$combo.SelectedItem
+    $combo.Items.Clear()
+    foreach ($name in [Drawing.Printing.PrinterSettings]::InstalledPrinters) { [void]$combo.Items.Add($name) }
+    if (!$combo.Items.Contains($selected)) { $selected = [Drawing.Printing.PrinterSettings]::new().PrinterName }
+    if ($combo.Items.Contains($selected)) { $combo.SelectedItem = $selected } elseif ($combo.Items.Count) { $combo.SelectedIndex = 0 }
+    if (!$combo.Items.Count) { Update-Device }
+}
+(UI Printer).add_SelectionChanged({ Update-Device })
+(UI Refresh).add_Click({ Refresh-Printers })
 if ($SelfTest) {
-    $r = Get-FitRectangle ([Drawing.Rectangle]::new(10,20,200,300)) 400 200
-    if ($r.X -ne 10 -or $r.Y -ne 120 -or $r.Width -ne 200 -or $r.Height -ne 100) { throw 'Landscape fit failed' }
-    $r = Get-FitRectangle ([Drawing.Rectangle]::new(0,0,300,200)) 100 200
-    if ($r.X -ne 100 -or $r.Height -ne 200) { throw 'Portrait fit failed' }
-    Write-Output 'Photo layout checks passed.'
+    & (Join-Path $root 'Photo.ps1') -SelfTest
+    if ((Get-Connection @{WorkOffline=$true;PrinterStatus=3}) -ne 'Offline' -or (Get-Connection @{PrinterStatus=3}) -ne 'Online' -or (Get-Connection $null) -ne 'Status unavailable') { throw 'Status mapping failed' }
+    if ((Get-SupplyPercent 10 40) -ne 25 -or $null -ne (Get-SupplyPercent -3 100)) { throw 'Supply conversion failed' }
+    if ((UI Tiles).Children.Count -ne 5 -or !(New-View 'Cloud.xaml').FindName('Provider')) { throw 'Dashboard controls missing' }
+    Write-Output 'Dashboard, cloud view, printer status and ink checks passed.'
     return
 }
+$win.add_ContentRendered({ Refresh-Printers })
+[void]$win.ShowDialog()
 
-[Windows.Forms.Application]::EnableVisualStyles()
-$form = [Windows.Forms.Form]::new()
-$form.Text = 'Open Photo Print'
-$form.Size = [Drawing.Size]::new(840,650)
-$form.MinimumSize = [Drawing.Size]::new(620,400)
-$picture = [Windows.Forms.PictureBox]::new()
-$picture.Dock = 'Fill'
-$picture.SizeMode = 'Zoom'
-$picture.BackColor = [Drawing.Color]::FromArgb(36,39,42)
-$bar = [Windows.Forms.FlowLayoutPanel]::new()
-$bar.Dock = 'Top'
-$bar.AutoSize = $true
-$bar.Padding = [Windows.Forms.Padding]::new(8)
-function Add-Button($caption) {
-    $button = [Windows.Forms.Button]::new()
-    $button.Text = $caption
-    $button.AutoSize = $true
-    $bar.Controls.Add($button)
-    $button
-}
-$open = Add-Button 'Open photo...'
-$setup = Add-Button 'Page setup...'
-$preview = Add-Button 'Print preview'
-$print = Add-Button 'Print...'
-$form.Controls.Add($picture)
-$form.Controls.Add($bar)
-$doc = [Drawing.Printing.PrintDocument]::new()
-$doc.OriginAtMargins = $true
-$doc.DefaultPageSettings.Margins = [Drawing.Printing.Margins]::new(50,50,50,50)
-$doc.add_PrintPage({
-    param($sender,$page)
-    $area = [Drawing.Rectangle]::new(0,0,$page.MarginBounds.Width,$page.MarginBounds.Height)
-    if ($area.Width -le 0 -or $area.Height -le 0) { throw 'Reduce the margins in Page setup.' }
-    $rect = Get-FitRectangle $area $picture.Image.Width $picture.Image.Height
-    $page.Graphics.InterpolationMode = 'HighQualityBicubic'
-    $page.Graphics.DrawImage($picture.Image,$rect)
-})
-function Show-PrintDialog($dialog) {
-    try {
-        $dialog.Document = $doc
-        if ($dialog.ShowDialog($form) -eq 'OK' -and $dialog -is [Windows.Forms.PrintDialog]) { $doc.Print() }
-    } catch { [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'Printer message') }
-    finally { $dialog.Dispose() }
-}
-$preview.Enabled = $print.Enabled = $false
-$setup.add_Click({ Show-PrintDialog ([Windows.Forms.PageSetupDialog]::new()) })
-$preview.add_Click({ Show-PrintDialog ([Windows.Forms.PrintPreviewDialog]::new()) })
-$print.add_Click({ Show-PrintDialog ([Windows.Forms.PrintDialog]::new()) })
-$open.add_Click({
-    $picker = [Windows.Forms.OpenFileDialog]::new()
-    $picker.Filter = 'Photos|*.jpg;*.jpeg;*.png;*.bmp'
-    try {
-        if ($picker.ShowDialog($form) -ne 'OK') { return }
-        $source = [Drawing.Image]::FromFile($picker.FileName)
-        try {
-            if ($source.PropertyIdList -contains 274) {
-                $orientation = [BitConverter]::ToUInt16($source.GetPropertyItem(274).Value,0)
-                $rotation = @(0,0,4,2,6,5,1,7,3)
-                if ($orientation -in (2..8)) { $source.RotateFlip($rotation[$orientation]) }
-            }
-            $photo = [Drawing.Bitmap]::new($source)
-        } finally { $source.Dispose() }
-        $old = $picture.Image
-        $picture.Image = $photo
-        if ($old) { $old.Dispose() }
-        $doc.DocumentName = [IO.Path]::GetFileName($picker.FileName)
-        $form.Text = "$($doc.DocumentName) - Open Photo Print"
-        $preview.Enabled = $print.Enabled = $true
-    } catch { [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'Cannot open photo') }
-    finally { $picker.Dispose() }
-})
-try { [void]$form.ShowDialog() }
-finally {
-    if ($picture.Image) { $picture.Image.Dispose() }
-    $doc.Dispose()
-    $form.Dispose()
-}
