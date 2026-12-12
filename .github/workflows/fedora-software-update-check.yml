@@ -55,7 +55,7 @@ jobs:
           ssh -F ssh-config test-fedora 'bash -se' <<'GUEST'
           cloud-init status --wait
           sudo dnf -y install gnome-software dnf5daemon-server libdnf5-plugin-appstream dnf5-plugins \
-            xorg-x11-server-Xvfb xorg-x11-xauth xdotool python3-pyatspi dbus-tools
+            xorg-x11-server-Xvfb xorg-x11-xauth xdotool python3-pyatspi dbus-daemon at-spi2-core
           sudo dnf -y copr enable namelesshero211/office-suite-print
           sudo dnf -y install office-suite-print-1.0.0-2.fc45.noarch
           rpm -q gnome-software office-suite-print
@@ -72,6 +72,7 @@ jobs:
           GUEST
 
       - name: Check for the update and install it using Fedora Software
+        id: gui
         shell: bash
         run: |
           cd "$RUNNER_TEMP/fedora-desktop-check"
@@ -151,7 +152,7 @@ jobs:
           if not clicked:
               raise RuntimeError('No update button was activated')
           TEST
-          ssh -F ssh-config test-fedora 'GTK_A11Y=atspi GSK_RENDERER=cairo LANG=C.UTF-8 xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- bash -c "gnome-software --mode=updates >software.log 2>&1 & python3 -u gui-test.py"' | tee gui-test.log || true
+          ssh -F ssh-config test-fedora 'GTK_A11Y=atspi GSK_RENDERER=cairo LANG=C.UTF-8 xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- bash -c "gsettings set org.gnome.desktop.interface toolkit-accessibility true; gnome-software --mode=updates >software.log 2>&1 & python3 -u gui-test.py"' | tee gui-test.log || true
           grep -q 'Fedora Software Updates listed:' gui-test.log
           grep -q '^Clicked' gui-test.log
           if grep -q 'Fedora Software staged an offline update.' gui-test.log; then
@@ -159,7 +160,6 @@ jobs:
           fi
 
       - name: Verify the RPM version and update history
-        if: always()
         shell: bash
         run: |
           cd "$RUNNER_TEMP/fedora-desktop-check"
@@ -172,3 +172,10 @@ jobs:
           done
           ssh -F ssh-config test-fedora 'tail -80 software.log; sudo dnf offline status; sudo journalctl -u dnf5daemon-server --no-pager -n 40' || true
           exit 1
+
+      - name: Read Fedora Software diagnostics
+        if: failure() && steps.gui.outcome == 'failure'
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/fedora-desktop-check"
+          ssh -F ssh-config test-fedora 'tail -80 software.log; sudo journalctl -u dnf5daemon-server --no-pager -n 40' || true
