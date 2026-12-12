@@ -20,7 +20,7 @@ jobs:
     container: fedora:44
     steps:
       - name: Install Fedora build dependencies
-        run: dnf -y install git make rpm-build desktop-file-utils python3-devel python3-tkinter python3-pillow python3-pillow-tk
+        run: dnf -y install git make rpm-build appstream desktop-file-utils python3-devel python3-tkinter python3-pillow python3-pillow-tk
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.release_tag || github.ref }}
