@@ -1,0 +1,76 @@
+name: Publish Fedora release to Copr
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  copr:
+    if: github.repository == 'NamelessHero211/open-photo-print' && (github.event_name == 'workflow_dispatch' || (!github.event.release.prerelease && startsWith(github.event.release.tag_name, 'fedora-v')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: copr-${{ github.event.release.tag_name || 'connection-check' }}
+      cancel-in-progress: false
+    steps:
+      - name: Submit release tag or check webhook connection
+        env:
+          COPR_WEBHOOK_URL: ${{ secrets.COPR_WEBHOOK_URL }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        shell: bash
+        run: |
+          if [[ ! "$COPR_WEBHOOK_URL" =~ ^https://copr\.fedorainfracloud\.org/webhooks/github/278296/[[:alnum:]-]+/office-suite-print/$ ]]; then
+            echo '::error::Set COPR_WEBHOOK_URL to the package-specific Office Suite Print webhook URL.'
+            exit 1
+          fi
+
+          api=https://copr.fedorainfracloud.org/api_3
+          project='ownername=namelesshero211&projectname=office-suite-print'
+          package_url="$api/package?${project}&packagename=office-suite-print"
+          clone_url=https://github.com/NamelessHero211/open-photo-print.git
+          package=$(curl --fail --silent --show-error --max-time 15 "$package_url")
+          if ! jq -e '.auto_rebuild == true' <<< "$package" >/dev/null; then
+            echo '::error::Enable auto-rebuild for the Office Suite Print SCM package in Copr.'
+            exit 1
+          fi
+
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            # Copr verifies the credential and ignores a repository that does not match the SCM package.
+            clone_url=https://example.invalid/office-suite-print-connection-check.git
+            RELEASE_TAG=connection-check
+          elif [[ ! "$RELEASE_TAG" =~ ^fedora-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]]; then
+            echo '::error::Use fedora-vMAJOR.MINOR.PATCH or append the numeric RPM release.'
+            exit 1
+          fi
+
+          build_list="$api/build/list?${project}&limit=10"
+          latest=$(curl --fail --silent --show-error --max-time 15 "$build_list" | jq '[.items[].id] | max // 0')
+          payload=$(jq -cn --arg clone "$clone_url" --arg ref "$RELEASE_TAG" \
+            '{repository: {clone_url: $clone}, ref_type: "tag", ref: $ref}')
+          http_status=$(printf 'url = "%s"\n' "$COPR_WEBHOOK_URL" | curl --config - --silent \
+            --max-time 30 --output /dev/null --write-out '%{http_code}' \
+            --header 'Content-Type: application/json' --header 'X-GitHub-Event: create' \
+            --header "X-GitHub-Delivery: $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --data-binary "$payload")
+          if [[ "$http_status" != 200 ]]; then
+            echo "::error::Copr rejected the build webhook (HTTP $http_status)."
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            echo 'Copr accepted the webhook credential. No build was requested.'
+            exit 0
+          fi
+
+          for id in $(curl --fail --silent --show-error --max-time 15 "$build_list" | jq -r --argjson latest "$latest" '.items[] | select(.id > $latest) | .id'); do
+            config=$(curl --fail --silent --show-error --max-time 15 "$api/build/source-build-config/$id")
+            if jq -e --arg tag "$RELEASE_TAG" --arg clone "$clone_url" \
+              '.source_dict.committish == $tag and .source_dict.clone_url == $clone' <<< "$config" >/dev/null; then
+              printf 'Copr queued [%s](https://copr.fedorainfracloud.org/coprs/namelesshero211/office-suite-print/build/%s/) for `%s`. Copr signs and publishes each successful build.\n' \
+                "$id" "$id" "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          done
+          echo '::error::Copr accepted the webhook but the build for this tag could not be confirmed. Check Copr before retrying.'
+          exit 1
