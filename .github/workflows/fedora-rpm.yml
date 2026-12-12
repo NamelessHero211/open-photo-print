@@ -2,6 +2,11 @@ name: Fedora RPM
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing Fedora release tag to rebuild and attach packages to (optional)
+        type: string
+        default: ''
   release:
     types: [published]
 
@@ -17,8 +22,11 @@ jobs:
       - name: Install Fedora build dependencies
         run: dnf -y install git make rpm-build desktop-file-utils python3-devel python3-tkinter python3-pillow python3-pillow-tk
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
       - name: Build source and binary RPM
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           mkdir -p output
           make -f .copr/Makefile srpm spec=fedora/office-suite-print.spec outdir=output
           rpmbuild --rebuild --define "_rpmdir $PWD/output" output/*.src.rpm
@@ -34,7 +42,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'fedora-v')
+    if: startsWith(github.event.release.tag_name || inputs.release_tag, 'fedora-v')
     needs: rpm
     runs-on: ubuntu-latest
     permissions:
@@ -47,6 +55,6 @@ jobs:
       - name: Attach RPM packages
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
           GH_REPO: ${{ github.repository }}
         run: gh release upload "$RELEASE_TAG" output/*.src.rpm output/noarch/*.noarch.rpm
