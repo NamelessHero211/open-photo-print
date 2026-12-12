@@ -2,7 +2,7 @@
 
 Name:           office-suite-print
 Version:        1.0.0
-Release:        3%{?dist}
+Release:        4%{?dist}
 Summary:        Desktop printing, photo editing, and scanning
 License:        MIT
 URL:            https://github.com/NamelessHero211/open-photo-print
@@ -65,6 +65,9 @@ appstreamcli validate --no-net %{buildroot}%{_metainfodir}/%{appid}.metainfo.xml
 %{_metainfodir}/%{appid}.metainfo.xml
 
 %changelog
+* Sat Dec 12 2026 Office Suite Print contributors <contributors@localhost> - 1.0.0-4
+- Use Unix line endings for RPM builds on Fedora.
+
 * Sat Dec 12 2026 Office Suite Print contributors <contributors@localhost> - 1.0.0-3
 - Publish the Fedora package through the GitHub release and Copr workflow.
 
