@@ -52,4 +52,10 @@ make -f .copr/Makefile srpm spec=fedora/office-suite-print.spec outdir=dist
 
 For a binary RPM, use the **Fedora RPM** workflow in GitHub Actions, or install the spec's build dependencies and run `rpmbuild --rebuild dist/*.src.rpm` on Fedora. Releases tagged `fedora-v*` trigger a build and attach both RPM files.
 
-To publish an update, increase the spec Version or Release on GitHub, then rebuild the SCM package in Copr. The Copr project builds from the main branch and publishes each successful build to the corresponding Fedora repository.
+## Publish a Fedora update
+
+1. Increase `Version` or `Release` in `fedora/office-suite-print.spec`.
+2. Publish a stable GitHub Release from that commit with a new Fedora tag, such as `fedora-v1.1.0`. For a packaging-only update, include the RPM release number, such as `fedora-v1.1.0-2`.
+3. Check **Publish Fedora release to Copr** in GitHub Actions for the Copr build link. Copr builds the tagged source and signs and publishes the successful RPMs. The separate **Fedora RPM** workflow attaches packages to the GitHub release.
+
+The Copr workflow uses the `COPR_WEBHOOK_URL` Actions secret and requires auto-rebuild on the Office Suite Print SCM package in Copr. Running **Publish Fedora release to Copr** manually checks the connection without requesting a build.
