@@ -19,7 +19,7 @@ internal static class Program
         {
             Directory.CreateDirectory(folder);
             var assembly = Assembly.GetExecutingAssembly();
-            foreach (string name in new[] { "OpenPhotoPrint.ps1", "Photo.ps1", "Cloud.xaml", "Dashboard.xaml", "printer.png" })
+            foreach (string name in new[] { "OpenPhotoPrint.ps1", "Photo.ps1", "PhotoTone.cs", "PhotoPdf.cs", "PhotoMedia.cs", "Cloud.xaml", "Dashboard.xaml", "Document.xaml", "printer.png" })
             {
                 using (Stream source = assembly.GetManifestResourceStream(name))
                 using (var file = new FileStream(Path.Combine(folder, name), FileMode.CreateNew, FileAccess.Write))
