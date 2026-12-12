@@ -1,0 +1,52 @@
+name: Fedora RPM
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  rpm:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'fedora-v')
+    runs-on: ubuntu-latest
+    container: fedora:44
+    steps:
+      - name: Install Fedora build dependencies
+        run: dnf -y install git make rpm-build desktop-file-utils python3-devel python3-tkinter python3-pillow python3-pillow-tk
+      - uses: actions/checkout@v4
+      - name: Build source and binary RPM
+        run: |
+          mkdir -p output
+          make -f .copr/Makefile srpm spec=fedora/office-suite-print.spec outdir=output
+          rpmbuild --rebuild --define "_rpmdir $PWD/output" output/*.src.rpm
+          rpm_file=$(find output -name '*.noarch.rpm' -print -quit)
+          dnf -y install "$rpm_file"
+          office-suite-print --self-test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: office-suite-print-fedora-rpm
+          path: |
+            output/*.src.rpm
+            output/noarch/*.noarch.rpm
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'fedora-v')
+    needs: rpm
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: office-suite-print-fedora-rpm
+          path: output
+      - name: Attach RPM packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "$RELEASE_TAG" output/*.src.rpm output/noarch/*.noarch.rpm
