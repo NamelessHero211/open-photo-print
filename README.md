@@ -2,7 +2,15 @@
 
 An independent, MIT-licensed Windows desktop dashboard for printing and scanning. It runs with Windows PowerShell 5.1 on Windows 10 and 11.
 
-## Start
+## Windows executable
+
+Double-click OpenPhotoPrint.exe to run the portable Windows application. The executable includes both views, the photo workspace and the printer image. It uses Windows PowerShell 5.1 and .NET Framework on the PC. No installer or administrator access is required.
+
+To build the executable from source, run the following in Windows PowerShell:
+
+    powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\Build.ps1
+
+## Run from source
 
 Extract the entire ZIP and double-click Start.cmd. Keep the scripts, XAML files, and printer image together. If Windows blocks the downloaded ZIP, review the source and use Properties > Unblock before extracting it.
 
@@ -31,3 +39,4 @@ Checks cover photo layout, dashboard and cloud view loading, connection status, 
 ## License
 
 MIT. See LICENSE. This project is independent of Canon and the cloud providers.
+

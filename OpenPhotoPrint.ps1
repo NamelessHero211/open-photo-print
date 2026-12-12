@@ -87,9 +87,17 @@ function Show-Scan([bool]$advanced,[string]$folder) {
 function Show-Photo($folder) {
     & (Join-Path $root 'Photo.ps1') -PrinterName ([string](UI Printer).SelectedItem) -InitialDirectory $folder
 }
-function Show-Cloud {
+function New-ProviderLaunch([string]$name) {
+    if (!$providers.Contains($name)) { throw 'Select a cloud provider first.' }
+    return [Diagnostics.ProcessStartInfo]@{
+        FileName = [string]$providers[$name]
+        Verb = 'open'
+        UseShellExecute = $true
+    }
+}
+function Show-Cloud([switch]$TestLinks) {
     $dialog = New-View 'Cloud.xaml'
-    $dialog.Owner = $win
+    if (!$TestLinks) { $dialog.Owner = $win }
     $provider = $dialog.FindName('Provider')
     $path = $dialog.FindName('Folder')
     foreach ($key in $providers.Keys) { [void]$provider.Items.Add($key) }
@@ -99,7 +107,30 @@ function Show-Cloud {
         foreach ($control in 'Photo','Document','Scan') { $dialog.FindName($control).IsEnabled = [bool]$current }
     })
     $provider.SelectedIndex = 0
-    $dialog.FindName('Website').add_Click({ Start-Process $providers[[string]$provider.SelectedItem] })
+    $website = $dialog.FindName('Website')
+    $website.add_Click({
+        try {
+            $launch = New-ProviderLaunch ([string]$provider.SelectedItem)
+            if ($TestLinks) { $website.Tag = $launch; return }
+            [void][Diagnostics.Process]::Start($launch)
+        } catch {
+            [void][Windows.MessageBox]::Show($dialog,("Windows could not open the default browser. Copy the website address below into your browser." + [Environment]::NewLine + $_.Exception.Message),'Open provider website')
+        }
+    })
+    $address = $dialog.FindName('Address')
+    $provider.add_SelectionChanged({ $address.Text = $providers[[string]$provider.SelectedItem] })
+    $address.Text = $providers[[string]$provider.SelectedItem]
+    if ($TestLinks) {
+        foreach ($name in $providers.Keys) {
+            $provider.SelectedItem = $name
+            $website.Tag = $null
+            $website.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+            if (!$website.Tag.UseShellExecute -or $website.Tag.FileName -ne $providers[$name] -or $address.Text -ne $providers[$name]) {
+                throw "Website button failed for $name"
+            }
+        }
+        return
+    }
     $dialog.FindName('Link').add_Click({
         $pick = [Windows.Forms.FolderBrowserDialog]::new()
         try {
@@ -186,9 +217,12 @@ if ($SelfTest) {
     if ((Get-Connection @{WorkOffline=$true;PrinterStatus=3}) -ne 'Offline' -or (Get-Connection @{PrinterStatus=3}) -ne 'Online' -or (Get-Connection $null) -ne 'Status unavailable') { throw 'Status mapping failed' }
     if ((Get-SupplyPercent 10 40) -ne 25 -or $null -ne (Get-SupplyPercent -3 100)) { throw 'Supply conversion failed' }
     if ((UI Tiles).Children.Count -ne 5 -or !(New-View 'Cloud.xaml').FindName('Provider')) { throw 'Dashboard controls missing' }
+    Show-Cloud -TestLinks
     Write-Output 'Dashboard, cloud view, printer status and ink checks passed.'
     return
 }
 $win.add_ContentRendered({ Refresh-Printers })
 [void]$win.ShowDialog()
+
+
 
