@@ -1,0 +1,174 @@
+name: Test Fedora Software update 1.0.0-4
+
+on:
+  push:
+    branches: [test/fedora-software-update]
+
+permissions: {}
+
+jobs:
+  updates-tab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    steps:
+      - name: Boot a clean Fedora 45 guest
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 cloud-image-utils
+          mkdir -p "$RUNNER_TEMP/fedora-desktop-check"
+          cd "$RUNNER_TEMP/fedora-desktop-check"
+          curl -fL --retry 3 --max-time 300 -o base.qcow2 https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2
+          echo '50bdc5e70f6a24f540932d15411c1c6ae9fcfa40fb990d876d83c5cc823b2ad0  base.qcow2' | sha256sum -c
+          qemu-img create -f qcow2 -F qcow2 -b base.qcow2 test.qcow2 16G
+          ssh-keygen -q -t ed25519 -N '' -f test-key
+          printf '#cloud-config\nhostname: office-suite-print-test\nssh_pwauth: false\nssh_authorized_keys:\n  - %s\n' "$(cat test-key.pub)" > user-data
+          cloud-localds seed.img user-data
+          accelerator=(-accel tcg -cpu max)
+          if [[ -c /dev/kvm ]]; then accelerator=(-accel kvm -cpu host); fi
+          sudo qemu-system-x86_64 "${accelerator[@]}" -m 4096 -smp 3 \
+            -drive file=test.qcow2,if=virtio,format=qcow2 -drive file=seed.img,if=virtio,format=raw,readonly=on \
+            -netdev user,id=net0,hostfwd=tcp:127.0.0.1:12245-:22 -device virtio-net-pci,netdev=net0 \
+            -display none -serial file:serial.log -monitor none -daemonize
+          cat > ssh-config <<EOF
+          Host test-fedora
+            HostName 127.0.0.1
+            Port 12245
+            User fedora
+            IdentityFile $PWD/test-key
+            UserKnownHostsFile $PWD/known-hosts
+            StrictHostKeyChecking accept-new
+            ConnectTimeout 4
+            LogLevel ERROR
+          EOF
+          for attempt in {1..36}; do
+            if ssh -F ssh-config test-fedora true 2>/dev/null; then exit 0; fi
+            sleep 5
+          done
+          tail -80 serial.log
+          exit 1
+
+      - name: Install the Fedora Software test session and old signed RPM
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/fedora-desktop-check"
+          ssh -F ssh-config test-fedora 'bash -se' <<'GUEST'
+          cloud-init status --wait
+          sudo dnf -y install gnome-software dnf5daemon-server libdnf5-plugin-appstream dnf5-plugins \
+            xorg-x11-server-Xvfb xorg-x11-xauth xdotool python3-pyatspi dbus-tools
+          sudo dnf -y copr enable namelesshero211/office-suite-print
+          sudo dnf -y install office-suite-print-1.0.0-2.fc45.noarch
+          rpm -q gnome-software office-suite-print
+          sudo dnf config-manager setopt fedora.enabled=0 updates.enabled=0 fedora-cisco-openh264.enabled=0
+          sudo tee /etc/polkit-1/rules.d/49-fedora-software-test.rules >/dev/null <<'POLKIT'
+          polkit.addRule(function (action, subject) {
+              if (subject.user === 'fedora' &&
+                  (action.id.indexOf('org.rpm.dnf.v0.') === 0 || action.id.indexOf('org.freedesktop.login1.reboot') === 0)) {
+                  return polkit.Result.YES;
+              }
+          });
+          POLKIT
+          cat /proc/sys/kernel/random/boot_id > original-boot-id
+          GUEST
+
+      - name: Check for the update and install it using Fedora Software
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/fedora-desktop-check"
+          ssh -F ssh-config test-fedora 'cat > gui-test.py' <<'TEST'
+          import re
+          import subprocess
+          import time
+          import pyatspi
+
+          def walk(node):
+              yield node
+              try:
+                  children = list(node)
+              except Exception:
+                  return
+              for child in children:
+                  if child:
+                      yield from walk(child)
+
+          def text(node):
+              return (node.name or '').strip()
+
+          def snapshot():
+              try:
+                  desktop = pyatspi.Registry.getDesktop(0)
+                  apps = [app for app in desktop if 'software' in text(app).lower()]
+                  return [node for app in apps for node in walk(app)
+                          if node.getState().contains(pyatspi.STATE_SHOWING)]
+              except Exception:
+                  return []
+
+          def find(pattern, timeout=100, role=None):
+              end = time.monotonic() + timeout
+              while time.monotonic() < end:
+                  nodes = snapshot()
+                  for node in nodes:
+                      if re.fullmatch(pattern, text(node), re.I) and (not role or node.getRoleName() == role):
+                          return node
+                  time.sleep(2)
+              print('Visible controls:', [(n.getRoleName(), text(n)) for n in snapshot() if text(n)], flush=True)
+              raise TimeoutError(pattern)
+
+          def click(node):
+              extents = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+              if not extents.width or not extents.height:
+                  raise RuntimeError(f'Cannot click {text(node)}')
+              print(f'Clicked {text(node)}', flush=True)
+              subprocess.run(['xdotool', 'mousemove', str(extents.x + extents.width // 2),
+                              str(extents.y + extents.height // 2), 'click', '1'], check=True)
+
+          section = find(r'System Updates|Operating System Updates|Office Suite Print|office-suite-print')
+          if re.search('system updates', text(section), re.I):
+              click(section)
+          item = find(r'(?:Office Suite Print|office-suite-print)(?:\s.*)?', timeout=45)
+          print(f'Fedora Software Updates listed: {text(item)}', flush=True)
+          if re.search('system updates', text(section), re.I):
+              subprocess.run(['xdotool', 'key', 'Escape'], check=True)
+
+          install = r'Restart\s*(?:&|and)\s*Update|Restart\s*(?:&|and)\s*Install|Install and Restart|Install|Update All|Update|Download(?: All| Updates)?'
+          clicked = set()
+          until = time.monotonic() + 180
+          while time.monotonic() < until:
+              if subprocess.run(['rpm', '-q', 'office-suite-print-1.0.0-4.fc45.noarch'],
+                                stdout=subprocess.DEVNULL).returncode == 0:
+                  break
+              for node in snapshot():
+                  label = text(node)
+                  if (re.fullmatch(install, label, re.I) and label not in clicked and
+                          node.getRoleName() == 'push button' and node.getState().contains(pyatspi.STATE_SENSITIVE)):
+                      click(node)
+                      clicked.add(label)
+                      break
+              if clicked and subprocess.run(['test', '-L', '/system-update']).returncode == 0:
+                  print('Fedora Software staged an offline update.', flush=True)
+                  break
+              time.sleep(3)
+          if not clicked:
+              raise RuntimeError('No update button was activated')
+          TEST
+          ssh -F ssh-config test-fedora 'GTK_A11Y=atspi GSK_RENDERER=cairo LANG=C.UTF-8 xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- bash -c "gnome-software --mode=updates >software.log 2>&1 & python3 -u gui-test.py"' | tee gui-test.log || true
+          grep -q 'Fedora Software Updates listed:' gui-test.log
+          grep -q '^Clicked' gui-test.log
+          if grep -q 'Fedora Software staged an offline update.' gui-test.log; then
+            ssh -F ssh-config test-fedora 'test -L /system-update && sudo systemctl reboot' || true
+          fi
+
+      - name: Verify the RPM version and update history
+        if: always()
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/fedora-desktop-check"
+          for attempt in {1..24}; do
+            if ssh -F ssh-config test-fedora 'rpm -q office-suite-print-1.0.0-4.fc45.noarch'; then
+              ssh -F ssh-config test-fedora 'printf "Boot ID before: "; cat original-boot-id; printf "Boot ID after: "; cat /proc/sys/kernel/random/boot_id; sudo dnf history info last; office-suite-print --self-test'
+              exit 0
+            fi
+            sleep 5
+          done
+          ssh -F ssh-config test-fedora 'tail -80 software.log; sudo dnf offline status; sudo journalctl -u dnf5daemon-server --no-pager -n 40' || true
+          exit 1
